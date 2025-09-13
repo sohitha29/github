@@ -1,0 +1,232 @@
+/*
+Student Wellness Monitor - Single-file React component
+Features:
+- Daily mood check-ins (emoji slider + tags)
+- Simple sentiment analysis on optional journal text
+- Personalized wellness recommendations based on mood + sentiment
+- Trend visualization over time using recharts
+- Data persistence via localStorage
+- Responsive layout with Tailwind CSS
+
+How to use:
+1. Create a React app (Vite or Create React App).
+2. Install dependencies:
+   npm install recharts lucide-react framer-motion
+   (Tailwind should already be configured in your project)
+3. Drop this file as src/StudentWellnessApp.jsx and import it in App.jsx:
+   import StudentWellnessApp from './StudentWellnessApp'
+   export default function App(){ return <StudentWellnessApp /> }
+
+Notes:
+- Sentiment analysis here is intentionally lightweight (word lists). Replace with an API or a model in production.
+- Recommendations are rule-based; you can expand to a personalized ML model.
+*/
+
+import React, { useEffect, useState } from 'react'
+import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { SunMoon, Heart, BarChart2, Archive } from 'lucide-react'
+import { motion } from 'framer-motion'
+
+const STORAGE_KEY = 'student_wellness_entries_v1'
+
+// Simple word-list sentiment analyzer (replaceable)
+const positiveWords = new Set(['good','great','happy','joy','excited','calm','relaxed','content','okay','optimistic','hopeful'])
+const negativeWords = new Set(['sad','depressed','anxious','angry','upset','tired','stressed','overwhelmed','lonely','worried','bad'])
+
+function analyzeSentiment(text){
+  if(!text) return {score:0, label:'neutral'}
+  const words = text.toLowerCase().match(/[a-zA-Z]+/g) || []
+  let score = 0
+  for(const w of words){
+    if(positiveWords.has(w)) score += 1
+    if(negativeWords.has(w)) score -= 1
+  }
+  let label = 'neutral'
+  if(score >= 2) label = 'positive'
+  else if(score <= -2) label = 'negative'
+  else if(score === 1) label = 'slightly positive'
+  else if(score === -1) label = 'slightly negative'
+  return {score, label}
+}
+
+function moodToValue(mood){
+  // map mood string to numeric for chart (1-5)
+  const map = { 'Terrible':1, 'Bad':2, 'Okay':3, 'Good':4, 'Great':5 }
+  return map[mood] || 3
+}
+
+function getRecommendations(mood, sentiment){
+  const recs = []
+  if(mood === 'Terrible' || mood === 'Bad'){
+    recs.push('Try a 5-minute breathing exercise')
+    recs.push('Reach out to a trusted friend or family member')
+    recs.push('Consider booking a counseling session at campus health')
+  } else if(mood === 'Okay'){
+    recs.push('Take a short walk or stretch break')
+    recs.push('Write one thing you’re grateful for today')
+  } else {
+    recs.push('Keep up the positive habits!')
+    recs.push('Share a small win with a friend')
+  }
+
+  // sentiment-specific
+  if(sentiment.label === 'negative' || sentiment.label === 'slightly negative'){
+    recs.push('Try journaling for 10 minutes — name what you feel')
+  } else if(sentiment.label === 'positive'){
+    recs.push('Consider mentoring or helping a peer — sharing helps!')
+  }
+
+  // gentle activity suggestions
+  recs.push('Hydrate: drink a glass of water')
+  recs.push('If possible, get 20 minutes of natural light outdoors')
+
+  return recs
+}
+
+export default function StudentWellnessApp(){
+  const [entries, setEntries] = useState([])
+  const [mood, setMood] = useState('Okay')
+  const [tags, setTags] = useState([])
+  const [journal, setJournal] = useState('')
+  const [recommended, setRecommended] = useState([])
+  const [filterRangeDays, setFilterRangeDays] = useState(14)
+
+  useEffect(()=>{
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if(raw){
+      try{ setEntries(JSON.parse(raw)) }catch(e){ setEntries([]) }
+    }
+  },[])
+
+  useEffect(()=>{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(entries))
+  },[entries])
+
+  function toggleTag(t){
+    setTags(prev => prev.includes(t) ? prev.filter(x=>x!==t) : [...prev,t])
+  }
+
+  function submitEntry(){
+    const timestamp = new Date().toISOString()
+    const sentiment = analyzeSentiment(journal)
+    const entry = { id: timestamp, date: timestamp, mood, tags, journal, sentiment }
+    setEntries(prev => [entry, ...prev].slice(0, 365))
+    setRecommended(getRecommendations(mood, sentiment))
+    // reset small fields but keep tags/mood if desired
+    setJournal('')
+  }
+
+  function clearAll(){
+    if(window.confirm('Clear all saved wellness entries?')){
+      setEntries([])
+      localStorage.removeItem(STORAGE_KEY)
+    }
+  }
+
+  const chartData = entries
+    .slice().reverse() // oldest -> newest
+    .map(e=>({ date: (new Date(e.date)).toLocaleDateString(), moodValue: moodToValue(e.mood) }))
+    .filter((_,i)=> i >= Math.max(0, chartDataLength(entries)-filterRangeDays))
+
+  function chartDataLength(arr){ return arr.length }
+
+  // fallback: prepare chartData robustly
+  const preparedChartData = (()=>{
+    const list = entries.slice().reverse()
+    const limited = list.slice(Math.max(0, list.length - filterRangeDays))
+    return limited.map(e=>({ date: (new Date(e.date)).toLocaleDateString(), moodValue: moodToValue(e.mood) }))
+  })()
+
+  function exportCSV(){
+    const header = ['date','mood','tags','journal','sentiment_score','sentiment_label']
+    const rows = entries.map(e=>[
+      e.date,
+      e.mood,
+      '"'+(e.tags||[]).join(';')+'"',
+      '"'+(e.journal||'').replace(/"/g,'""')+'"',
+      e.sentiment.score,
+      e.sentiment.label
+    ].join(','))
+    const csv = [header.join(','), ...rows].join('\n')
+    const blob = new Blob([csv], { type: 'text/csv' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'wellness_entries.csv'
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-indigo-50 to-white p-4">
+      <div className="max-w-4xl mx-auto">
+        <header className="flex items-center justify-between mb-6">
+          <div className="flex items-center gap-3">
+            <div className="bg-indigo-600 text-white p-2 rounded-lg shadow"><SunMoon size={20} /></div>
+            <div>
+              <h1 className="text-2xl font-semibold">Student Wellness Monitor</h1>
+              <p className="text-sm text-slate-600">Daily check-ins, sentiment insights, and trend visualization</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={exportCSV} className="btn px-3 py-2 bg-white border rounded shadow text-sm">Export CSV</button>
+            <button onClick={clearAll} className="btn px-3 py-2 bg-red-50 border rounded shadow text-sm">Clear</button>
+          </div>
+        </header>
+
+        <main className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {/* Left: Check-in */}
+          <section className="bg-white rounded-xl p-4 shadow">
+            <h2 className="text-lg font-medium flex items-center gap-2"><Heart size={18} /> Check-in</h2>
+            <p className="text-sm text-slate-500 mt-1">How are you feeling right now?</p>
+
+            <div className="mt-4 space-y-3">
+              <div className="flex gap-2 items-center justify-between">
+                {['Terrible','Bad','Okay','Good','Great'].map(m => (
+                  <button key={m}
+                    onClick={()=>setMood(m)}
+                    className={flex-1 p-2 rounded-lg border ${mood===m? 'bg-indigo-600 text-white':'bg-white text-slate-700'}}>
+                    <div className="text-sm font-medium">{m}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="block text-sm text-slate-600 mb-1">Tags (select multiple)</label>
+                <div className="flex flex-wrap gap-2">
+                  {['Sleep', 'Study', 'Social', 'Exercise', 'Diet', 'Stress'].map(t=> (
+                    <button key={t} onClick={()=>toggleTag(t)}
+                      className={px-3 py-1 border rounded-full text-sm ${tags.includes(t)? 'bg-indigo-100 border-indigo-300':'bg-white'}}>
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm text-slate-600 mb-1">Journal (optional)</label>
+                <textarea value={journal} onChange={e=>setJournal(e.target.value)} rows={4}
+                  className="w-full rounded-md border p-2 text-sm" placeholder="Write a sentence or two about how you feel..." />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <motion.button whileTap={{ scale: .97 }} onClick={submitEntry}
+                  className="px-4 py-2 bg-indigo-600 text-white rounded shadow">Save Check-in</motion.button>
+                <button onClick={()=>{ setJournal(''); setTags([])}} className="px-3 py-2 border rounded">Reset</button>
+              </div>
+
+              <div className="mt-3 text-sm">
+                <strong>Last recommendation:</strong>
+                <div className="mt-2 space-y-1">
+                  {recommended.length ? recommended.map((r,i)=>(<div key={i} className="text-slate-700">• {r}</div>)) : <div className="text-slate-500">No recommendations yet — submit a check-in.</div>}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Right: Trends & History */}
+          <section className="bg-white rounded-xl p-4 shadow flex flex-col">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-medium flex items-center gap-2"><BarChart2 size={18}/> Trends</h2>
+              <div className="text-sm text-slate-500">Show last
+                <select value={filterRangeDays} onChange={e=>setFilterRangeDays(Number(e.target.value))
